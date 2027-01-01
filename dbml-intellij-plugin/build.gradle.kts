@@ -78,6 +78,12 @@ intellijPlatform {
 tasks {
     patchPluginXml {
         changeNotes = """
+            <h3>3.0.1 — PostgreSQL comparison freshness</h3>
+            <ul>
+              <li>Refresh the catalog snapshot in the differences window without losing unchanged selections.</li>
+              <li>Recheck PostgreSQL before saving migration SQL; require review if metadata changed and block stale exports on failed or canceled checks.</li>
+              <li>Report concurrent column additions with a different type as review-required changes instead of stale ADD COLUMN statements.</li>
+            </ul>
             <h3>3.0.0 — PostgreSQL schema comparison and migrations</h3>
             <ul>
               <li>Compare DBML with PostgreSQL through a dedicated read-only JDBC connection.</li>

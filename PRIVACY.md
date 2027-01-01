@@ -1,6 +1,6 @@
 # DBML Diagram privacy and data handling
 
-Updated: 2026-10-29 — version 3.0.0.
+Updated: 2027-01-01 — version 3.0.1.
 
 ## Local features
 

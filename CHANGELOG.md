@@ -4,13 +4,19 @@ All notable changes to DBML Diagram are documented in this file. The project fol
 
 ## [Unreleased]
 
+## [3.0.1] - 2027-01-01
+
+### PostgreSQL comparison freshness
+
+- Show the catalog snapshot timestamp and support refreshing the comparison in place, preserving unchanged selections and prerequisite plans while leaving changed/new operations unchecked. Re-read PostgreSQL before saving SQL and stop export on catalog drift, cancellation or failure.
+- Add regression coverage for concurrent column additions, changed prerequisites and preservation of unaffected selections.
+
 ## [3.0.0] - 2026-10-29
 
 ### PostgreSQL schema comparison and selected migrations
 
 - Read PostgreSQL catalogs in a dedicated read-only, repeatable-read JDBC transaction. Inspect the selected default/explicit DBML schemas; distinguish uninspected schemas and denied access from missing objects. Store passwords in PasswordSafe and keep snapshots in memory per file.
 - Highlight drift at table/column/index/constraint locations in DBML and add blue/amber diagram diagnostics. Compare edits against the cached snapshot without network calls; refresh with Compare DB and clear highlighting with Disconnect DB.
-- Show the catalog snapshot timestamp and support refreshing the comparison in place, preserving unchanged selections and prerequisite plans while leaving changed/new operations unchecked. Re-read PostgreSQL before saving SQL and stop export on catalog drift, cancellation or failure.
 - Add a selection panel with SQL preview. Export additions and prerequisite schemas, enums, tables, columns and keys. Match existing objects structurally. Direct operations requiring existing-data review start unchecked; all prerequisite SQL remains visible in the preview.
 - Compare column type, nullability, default and identity/sequence settings; PK/UNIQUE/index/FK/CHECK definitions and enum values. Report database-only objects without DROP statements. Conflicts, unsupported/generated/partitioned definitions, identity conversions and FK/enum changes require manual review.
 - Retain full DDL export independently of comparison. The plugin does not execute migrations. Bundle PostgreSQL JDBC 42.7.14 without a mandatory Database Tools dependency.
