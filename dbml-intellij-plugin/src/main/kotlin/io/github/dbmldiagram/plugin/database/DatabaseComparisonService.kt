@@ -18,7 +18,22 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicLong
 
-internal data class DatabaseComparisonSession(val snapshot: DatabaseSnapshot,val defaultSchema: String,val label: String)
+/** Connection details belong to this file's active session, not the last-used global profile.
+ * The password is only retained in memory here; this object is never persisted or logged.
+ */
+internal class DatabaseComparisonConnection(config: PostgresConnectionState, private val password: String) {
+    private val config=config.copy()
+    fun read(schema: DbmlSchema, checkCanceled: () -> Unit): DatabaseSnapshot {
+        val selectedSchemas=schema.tables.map { it.schema ?: config.schema }.toSet()+config.schema
+        checkCanceled()
+        return PostgresConnections.open(config,password).use { connection ->
+            PostgresCatalogReader().read(connection,selectedSchemas,checkCanceled)
+        }
+    }
+}
+
+internal data class DatabaseComparisonSession(val snapshot: DatabaseSnapshot,val defaultSchema: String,val label: String,
+    val connection: DatabaseComparisonConnection?=null)
 
 @Service(Service.Level.PROJECT)
 internal class DatabaseComparisonService(private val project: Project) : Disposable {
@@ -43,7 +58,8 @@ internal class DatabaseComparisonService(private val project: Project) : Disposa
         val dialog=PostgresConnectionDialog(project)
         if(!dialog.showAndGet()) return
         val (config,password)=dialog.connection()
-        val selectedSchemas=parsed.schema!!.tables.map { it.schema ?: config.schema }.toSet()+config.schema
+        val source=parsed.schema!!
+        val connection=DatabaseComparisonConnection(config,password)
         val revision=revisions.computeIfAbsent(file.url) { AtomicLong() }.incrementAndGet()
         sessions.remove(file.url);notify(file)
         ProgressManager.getInstance().run(object : Task.Backgroundable(project,"Read PostgreSQL schema",true) {
@@ -51,16 +67,15 @@ internal class DatabaseComparisonService(private val project: Project) : Disposa
             private var failure: String?=null
             override fun run(indicator: ProgressIndicator) {
                 try {
-                    PostgresConnections.open(config,password).use { connection -> result=PostgresCatalogReader().read(connection,selectedSchemas,indicator::checkCanceled) }
+                    result=connection.read(source,indicator::checkCanceled)
                 } catch(canceled: ProcessCanceledException) { throw canceled }
-                catch(error: java.sql.SQLException) { failure="Cannot read PostgreSQL catalog (SQLSTATE ${error.sqlState ?: "unknown"}). Check host, database, credentials, schema permissions and SSL mode." }
-                catch(error: Exception) { failure=error.message ?: "Cannot read PostgreSQL catalog." }
+                catch(error: Exception) { failure=catalogFailure(error) }
             }
             override fun onSuccess() {
                 if(project.isDisposed || !file.isValid || revisions[file.url]?.get()!=revision) return
                 failure?.let { Messages.showErrorDialog(project,it,"Compare PostgreSQL");return }
                 val snapshot=result ?: return
-                publish(file,DatabaseComparisonSession(snapshot,config.schema,"${config.host}:${config.port}/${config.database}"))
+                publish(file,DatabaseComparisonSession(snapshot,config.schema,"${config.host}:${config.port}/${config.database}",connection))
                 showDifferences(file)
             }
         })
@@ -73,8 +88,54 @@ internal class DatabaseComparisonService(private val project: Project) : Disposa
         val result=TolerantDbmlParser().parse(text)
         if(result.hasErrors || result.schema==null) { Messages.showErrorDialog(project,"Fix DBML errors before generating a migration.","Database differences");return }
         val comparison=PostgresSchemaDiff().compare(result.schema!!,session.snapshot,session.defaultSchema)
-        DatabaseDifferencesDialog(project,file,text,session,comparison) { session(file) === session }.show()
+        DatabaseDifferencesDialog(project,file,text,session,comparison) { expected ->
+            refresh(file,text,expected)
+        }.show()
     }
+    /** Re-read with the exact connection used for the displayed snapshot. Never publish a failed,
+     * canceled or superseded read, and never permit SQL export on those outcomes.
+     */
+    private fun refresh(file: VirtualFile, sourceText: String, expected: DatabaseComparisonSession):
+        Pair<DatabaseComparisonSession,SchemaComparison>? {
+        fun isCurrent() = !project.isDisposed && file.isValid && session(file) === expected &&
+            FileDocumentManager.getInstance().getDocument(file)?.immutableCharSequence?.toString()==sourceText
+        fun changed(): Nothing? {
+            Messages.showErrorDialog(project,"DBML or the comparison session changed. Reopen the differences before exporting.","Refresh comparison")
+            return null
+        }
+        if(!isCurrent()) return changed()
+        val connection=expected.connection ?: run {
+            Messages.showErrorDialog(project,"Use Compare DB to reconnect before refreshing.","Refresh comparison")
+            return null
+        }
+        val parsed=TolerantDbmlParser().parse(sourceText)
+        val schema=parsed.schema
+        if(parsed.hasErrors || schema==null) {
+            Messages.showErrorDialog(project,"Fix DBML errors before generating a migration.","Refresh comparison")
+            return null
+        }
+        var update: Pair<DatabaseComparisonSession,SchemaComparison>?=null
+        var failure: String?=null
+        val completed=ProgressManager.getInstance().runProcessWithProgressSynchronously(Runnable {
+            try {
+                val snapshot=connection.read(schema) { ProgressManager.checkCanceled() }
+                val comparison=PostgresSchemaDiff().compare(schema,snapshot,expected.defaultSchema)
+                ProgressManager.checkCanceled()
+                update=expected.copy(snapshot=snapshot) to comparison
+            } catch(canceled: ProcessCanceledException) { throw canceled }
+            catch(error: Exception) { failure=catalogFailure(error) }
+        },"Refresh PostgreSQL schema",true,project)
+        if(!completed) return null
+        if(!isCurrent()) return changed()
+        failure?.let { Messages.showErrorDialog(project,it,"Refresh comparison");return null }
+        val refreshed=update ?: return null
+        publish(file,refreshed.first)
+        return refreshed
+    }
+    private fun catalogFailure(error: Exception) = if(error is java.sql.SQLException)
+        "Cannot read PostgreSQL catalog (SQLSTATE ${error.sqlState ?: "unknown"}). Check host, database, credentials, schema permissions and SSL mode."
+        else error.message ?: "Cannot read PostgreSQL catalog."
+
     override fun dispose() { sessions.clear();listeners.clear();revisions.values.forEach { it.incrementAndGet() } }
     companion object { fun get(project: Project)=project.service<DatabaseComparisonService>() }
 }

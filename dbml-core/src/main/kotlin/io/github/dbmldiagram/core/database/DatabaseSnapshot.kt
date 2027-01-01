@@ -26,7 +26,10 @@ data class DatabaseSnapshot(val schemas: Set<String>, val tables: List<DatabaseT
                             val relationNames: Set<DatabaseName> = tables.map { it.id }.toSet(),
                             val typeNames: Set<DatabaseName> = enums.keys,
                             val capturedAtMillis: Long = System.currentTimeMillis(),
-                            val inspectedSchemas: Set<String> = schemas)
+                            val inspectedSchemas: Set<String> = schemas) {
+    /** Compare read catalog metadata, not the time at which it was inspected. */
+    fun sameCatalog(other: DatabaseSnapshot): Boolean = copy(capturedAtMillis=other.capturedAtMillis)==other
+}
 
 enum class SchemaDifferenceKind { MISSING, CHANGED, DATABASE_ONLY, UNSUPPORTED }
 data class SchemaDifference(val id: String, val kind: SchemaDifferenceKind, val objectName: String,

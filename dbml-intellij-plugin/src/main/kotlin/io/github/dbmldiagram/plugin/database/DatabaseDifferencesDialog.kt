@@ -17,7 +17,7 @@ import java.nio.file.StandardCopyOption
 import javax.swing.*
 import javax.swing.table.AbstractTableModel
 
-internal class MigrationSelection(private val comparison: SchemaComparison) : AbstractTableModel() {
+internal class MigrationSelection(private var comparison: SchemaComparison) : AbstractTableModel() {
     private val selected=comparison.differences.filter { it.sql!=null && !it.requiresReview }.map { it.id }.toMutableSet()
     override fun getRowCount()=comparison.differences.size
     override fun getColumnCount()=4
@@ -35,39 +35,87 @@ internal class MigrationSelection(private val comparison: SchemaComparison) : Ab
         if(value==true) selected+=change.id else selected-=change.id
         fireTableRowsUpdated(row,row)
     }
+    /** Stable IDs alone are insufficient: the actual definition, generated SQL, review flag and
+     * complete prerequisite plan must still match. Newly detected operations start unchecked.
+     */
+    fun refresh(next: SchemaComparison) {
+        val previousById=comparison.differences.associateBy { it.id }
+        val nextById=next.differences.associateBy { it.id }
+        val unchanged=mutableMapOf<String,Boolean>()
+        val visiting=mutableSetOf<String>()
+        fun isUnchanged(id: String): Boolean {
+            unchanged[id]?.let { return it }
+            val previous=previousById[id] ?: return false
+            if(previous!=nextById[id] || !visiting.add(id)) return false
+            val result=previous.dependencies.all(::isUnchanged)
+            visiting.remove(id)
+            unchanged[id]=result
+            return result
+        }
+        selected.retainAll(selected.filter(::isUnchanged).toSet())
+        comparison=next
+        fireTableDataChanged()
+    }
     fun sql() = comparison.migration(selected.toSet())
 }
 
 internal class DatabaseDifferencesDialog(private val project: Project,private val file: VirtualFile,
-    private val sourceText: String,session: DatabaseComparisonSession,private val comparison: SchemaComparison,
-    private val sessionIsCurrent: () -> Boolean) : DialogWrapper(project) {
+    private val sourceText: String,private var session: DatabaseComparisonSession,comparison: SchemaComparison,
+    private val refreshComparison: (DatabaseComparisonSession) -> Pair<DatabaseComparisonSession,SchemaComparison>?) : DialogWrapper(project) {
     private val model=MigrationSelection(comparison)
+    private var currentComparison=comparison
     private val sql=JTextArea().apply { isEditable=false;lineWrap=false;tabSize=2 }
-    private val label="${comparison.differences.size} differences — ${session.label}; snapshot ${java.time.Instant.ofEpochMilli(session.snapshot.capturedAtMillis)}"
+    private val snapshotLabel=JLabel().apply { putClientProperty("html.disable",true) }
+    private val statusLabel=JLabel(" ").apply { putClientProperty("html.disable",true) }
+    private val table=JTable(model).apply {
+        autoResizeMode=JTable.AUTO_RESIZE_LAST_COLUMN
+        columnModel.getColumn(0).preferredWidth=55
+        columnModel.getColumn(1).preferredWidth=150
+        columnModel.getColumn(2).preferredWidth=220
+        columnModel.getColumn(3).preferredWidth=550
+        setDefaultRenderer(String::class.java,object : javax.swing.table.DefaultTableCellRenderer() {
+            init { putClientProperty("html.disable",true) }
+        })
+    }
     init {
         title="PostgreSQL schema differences"
         setOKButtonText("Save migration SQL…")
         init()
         model.addTableModelListener { updateSql() }
+        updateSnapshotLabel()
         updateSql()
+    }
+    private fun updateSnapshotLabel() {
+        snapshotLabel.text="${currentComparison.differences.size} differences — ${session.label}; snapshot ${java.time.Instant.ofEpochMilli(session.snapshot.capturedAtMillis)}"
+    }
+    private fun refresh(): Boolean? {
+        if(table.isEditing && !table.cellEditor.stopCellEditing()) return null
+        val updated=refreshComparison(session)
+        if(updated==null) {
+            statusLabel.text="Refresh failed or canceled. Displayed snapshot is unchanged; export requires a successful check."
+            return null
+        }
+        val (fresh,comparison)=updated
+        val changed=!session.snapshot.sameCatalog(fresh.snapshot)
+        session=fresh
+        currentComparison=comparison
+        model.refresh(comparison)
+        updateSnapshotLabel()
+        statusLabel.text=if(changed) "Catalog changed. Unchanged selections preserved; review new/changed operations."
+            else "Catalog checked. No metadata changes detected."
+        return changed
     }
     override fun createCenterPanel(): JComponent = JPanel(BorderLayout(0,8)).apply {
         border=JBUI.Borders.empty(4)
         preferredSize=Dimension(1000,650)
-        add(JLabel(label).apply { putClientProperty("html.disable",true) },BorderLayout.NORTH)
-        val table=JTable(model).apply {
-            autoResizeMode=JTable.AUTO_RESIZE_LAST_COLUMN
-            columnModel.getColumn(0).preferredWidth=55
-            columnModel.getColumn(1).preferredWidth=150
-            columnModel.getColumn(2).preferredWidth=220
-            columnModel.getColumn(3).preferredWidth=550
-            setDefaultRenderer(String::class.java,object : javax.swing.table.DefaultTableCellRenderer() {
-                init { putClientProperty("html.disable",true) }
-            })
-        }
+        add(JPanel(BorderLayout(8,4)).apply {
+            add(snapshotLabel,BorderLayout.CENTER)
+            add(JButton("Refresh comparison").apply { addActionListener { refresh() } },BorderLayout.EAST)
+            add(statusLabel,BorderLayout.SOUTH)
+        },BorderLayout.NORTH)
         val split=JSplitPane(JSplitPane.VERTICAL_SPLIT,JScrollPane(table),JScrollPane(sql)).apply { resizeWeight=.55 }
         add(split,BorderLayout.CENTER)
-        add(JLabel("Prerequisite tables, columns and keys are included automatically. Review the complete SQL below. Compare again after applying it."),BorderLayout.SOUTH)
+        add(JLabel("Prerequisites are included automatically. Saving rechecks the catalog; review all SQL before applying it."),BorderLayout.SOUTH)
     }
     private fun updateSql() {
         val result=runCatching { model.sql() }
@@ -76,11 +124,11 @@ internal class DatabaseDifferencesDialog(private val project: Project,private va
         isOKActionEnabled=result.isSuccess
     }
     override fun doOKAction() {
-        val document=FileDocumentManager.getInstance().getDocument(file)
-        if(document?.immutableCharSequence.toString()!=sourceText || !sessionIsCurrent()) {
-            Messages.showErrorDialog(project,"DBML or the comparison session changed. Reopen the differences before exporting.","Refresh comparison");return
+        if(table.isEditing && !table.cellEditor.stopCellEditing()) return
+        if(FileDocumentManager.getInstance().getDocument(file)?.immutableCharSequence?.toString()!=sourceText) {
+            Messages.showErrorDialog(project,"DBML changed. Reopen the differences before exporting.","Refresh comparison");return
         }
-        val generated=runCatching { model.sql() }.getOrElse { Messages.showErrorDialog(project,it.message.orEmpty(),"Migration selection");return }
+        runCatching { model.sql() }.getOrElse { Messages.showErrorDialog(project,it.message.orEmpty(),"Migration selection");return }
         val target=FileChooserFactory.getInstance().createSaveFileDialog(FileSaverDescriptor("Save PostgreSQL migration","","sql"),project)
             .save(file.parent,file.nameWithoutExtension+"-migration.sql")?.file?.toPath() ?: return
         if(!target.fileName.toString().endsWith(".sql",true)) { Messages.showErrorDialog(project,"Choose a .sql destination.","Migration export");return }
@@ -89,6 +137,14 @@ internal class DatabaseDifferencesDialog(private val project: Project,private va
         if(openDocument!=null && FileDocumentManager.getInstance().isDocumentUnsaved(openDocument)) {
             Messages.showErrorDialog(project,"Destination has unsaved editor changes. Save it first or choose another file.","Migration export");return
         }
+        // Re-read after the destination chooser, immediately before saving. On any catalog
+        // change, keep the dialog open and require an explicit review/save of the fresh plan.
+        val changed=refresh() ?: return
+        if(changed) {
+            Messages.showWarningDialog(project,"The PostgreSQL catalog changed since the displayed snapshot. The comparison and SQL preview have been refreshed; review them and save again. No file was written.","Review refreshed comparison")
+            return
+        }
+        val generated=runCatching { model.sql() }.getOrElse { Messages.showErrorDialog(project,it.message.orEmpty(),"Migration selection");return }
         try {
             val temporary=Files.createTempFile(target.parent,".dbml-migration-",".sql")
             try { Files.writeString(temporary,generated);Files.move(temporary,target,StandardCopyOption.REPLACE_EXISTING) }

@@ -16,6 +16,7 @@ class PostgresCatalogReader {
         connection.autoCommit = false
         try {
             connection.createStatement().use { it.execute("SET LOCAL search_path = pg_catalog") }
+            val capturedAtMillis = System.currentTimeMillis()
             var count = 0
             var textSize = 0L
             fun query(sql: String, action: (ResultSet) -> Unit) {
@@ -115,7 +116,7 @@ class PostgresCatalogReader {
             }
             return DatabaseSnapshot(schemas, ordinary.map { (id, plain) -> DatabaseTable(id, columns[id].orEmpty(),
                 keys[id].orEmpty(), indexes[id].orEmpty(), foreignKeys[id].orEmpty(), checks[id].orEmpty(), plain) }, enums, relations, typeNames,
-                inspectedSchemas=selectedSchemas)
+                capturedAtMillis=capturedAtMillis, inspectedSchemas=selectedSchemas)
         } finally {
             connection.rollback()
             connection.autoCommit = true

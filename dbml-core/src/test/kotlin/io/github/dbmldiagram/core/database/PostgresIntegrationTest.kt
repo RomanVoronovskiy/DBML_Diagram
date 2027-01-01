@@ -144,4 +144,34 @@ class PostgresIntegrationTest {
         assertEquals(emptyList(),PostgresSchemaDiff().compare(schema,PostgresCatalogReader().read(c,setOf(ns)),ns).differences)
         c.createStatement().use { st -> st.executeQuery("SELECT name,active FROM ${pgQuote(ns)}.users").use { assertTrue(it.next());assertEquals("Ada",it.getString(1));assertFalse(it.getBoolean(2)) } }
     }
+
+    @Test fun `concurrent column addition invalidates cached migration and reveals changed type`() = inSchema { c,ns ->
+        c.createStatement().use { it.execute("CREATE TABLE ${pgQuote(ns)}.student(id bigint PRIMARY KEY)") }
+        val desired=TolerantDbmlParser().parse("""
+            Table student {
+              id bigint [pk]
+              email varchar(255)
+              phone varchar(20)
+            }
+        """.trimIndent()).schema!!
+        val reader=PostgresCatalogReader()
+        val before=reader.read(c,setOf(ns))
+        val initial=PostgresSchemaDiff().compare(desired,before,ns)
+        val add=initial.differences.single { it.column=="email" }
+        assertEquals(SchemaDifferenceKind.MISSING,add.kind)
+        assertTrue(add.sql!!.contains("ADD COLUMN"))
+        // Use a separate connection to simulate a colleague committing DDL after Compare DB.
+        connect().use { colleague ->
+            colleague.createStatement().use { it.execute("ALTER TABLE ${pgQuote(ns)}.student ADD COLUMN email text") }
+        }
+        val fresh=reader.read(c,setOf(ns))
+        assertFalse(before.sameCatalog(fresh))
+        assertTrue(fresh.sameCatalog(fresh.copy(capturedAtMillis=fresh.capturedAtMillis+1)))
+        val refreshed=PostgresSchemaDiff().compare(desired,fresh,ns)
+        val email=refreshed.differences.single { it.column=="email" }
+        assertEquals(SchemaDifferenceKind.CHANGED,email.kind)
+        assertTrue(email.requiresReview)
+        assertTrue(email.sql!!.contains("ALTER COLUMN \"email\" TYPE varchar(255)"))
+        assertTrue(refreshed.differences.single { it.column=="phone" }.sql!!.contains("ADD COLUMN"))
+    }
 }

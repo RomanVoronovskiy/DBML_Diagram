@@ -59,4 +59,66 @@ class DatabaseComparisonTest : BasePlatformTestCase() {
         model.setValueAt(true,type,0)
         assertTrue(model.sql().contains(" TYPE bigint"))
     }
+    fun testRefreshReplacesStaleAddColumnAndKeepsOtherSelections() {
+        val desired=TolerantDbmlParser().parse("""
+            Table student {
+              id bigint [pk]
+              email varchar(255)
+              phone varchar(20)
+              city text
+            }
+        """.trimIndent()).schema!!
+        val table=DatabaseTable(DatabaseName("public","student"),listOf(DatabaseColumn("id","bigint",false,null)),
+            listOf(DatabaseKey("pk",listOf("id"),true)))
+        val before=DatabaseSnapshot(setOf("public"),listOf(table),capturedAtMillis=1000)
+        val planner=PostgresSchemaDiff()
+        val initial=planner.compare(desired,before)
+        val model=MigrationSelection(initial)
+        model.setValueAt(false,initial.differences.indexOfFirst { it.column=="phone" },0)
+        assertTrue(model.sql().contains("ADD COLUMN \"email\""))
+        val after=before.copy(tables=listOf(table.copy(columns=table.columns+DatabaseColumn("email","text",true,null))),
+            capturedAtMillis=2000)
+        val refreshed=planner.compare(desired,after)
+        model.refresh(refreshed)
+        fun included(column: String) = model.getValueAt(refreshed.differences.indexOfFirst { it.column==column },0) as Boolean
+        val email=refreshed.differences.single { it.column=="email" }
+        assertEquals(SchemaDifferenceKind.CHANGED,email.kind)
+        assertTrue(email.requiresReview)
+        assertTrue(email.message.contains("DB: text; DBML: varchar(255)"))
+        assertFalse(included("email"))
+        assertFalse(included("phone"))
+        assertTrue(included("city"))
+        assertTrue(model.sql().contains("ADD COLUMN \"city\""))
+        assertTrue(model.sql().contains("Catalog snapshot epoch millis: 2000"))
+        assertFalse(model.sql().contains("ADD COLUMN \"email\""))
+        assertFalse(model.sql().contains("ALTER COLUMN \"email\""))
+        model.setValueAt(true,refreshed.differences.indexOfFirst { it.column=="email" },0)
+        assertTrue(model.sql().contains("ALTER COLUMN \"email\" TYPE varchar(255)"))
+        assertTrue(model.sql().contains("-- REVIEW:"))
+        // Timestamp-only refresh must not reset an explicitly selected REVIEW operation.
+        model.refresh(planner.compare(desired,after.copy(capturedAtMillis=3000)))
+        assertTrue(included("email"))
+        assertFalse(included("phone"))
+        assertTrue(included("city"))
+        // A colleague adds the desired type: the obsolete operation disappears entirely.
+        val matching=after.copy(tables=listOf(table.copy(columns=table.columns+DatabaseColumn("email","character varying(255)",true,null))))
+        val converged=planner.compare(desired,matching)
+        model.refresh(converged)
+        assertTrue(converged.differences.none { it.column=="email" })
+        assertFalse(model.sql().contains("email"))
+    }
+
+    fun testRefreshDoesNotPreserveSelectionWithChangedPrerequisite() {
+        val prerequisite=SchemaDifference("column",SchemaDifferenceKind.MISSING,"student.email","missing",sql="ADD email;")
+        val dependent=SchemaDifference("index",SchemaDifferenceKind.MISSING,"student.email_idx","missing",sql="CREATE INDEX email_idx;",dependencies=setOf("column"))
+        val independent=SchemaDifference("phone",SchemaDifferenceKind.MISSING,"student.phone","missing",sql="ADD phone;")
+        val model=MigrationSelection(SchemaComparison(listOf(prerequisite,dependent,independent),1000))
+        val changed=prerequisite.copy(kind=SchemaDifferenceKind.CHANGED,message="type differs",sql="ALTER email;",requiresReview=true)
+        model.refresh(SchemaComparison(listOf(changed,dependent,independent),2000))
+        assertFalse(model.getValueAt(0,0) as Boolean)
+        assertFalse(model.getValueAt(1,0) as Boolean)
+        assertTrue(model.getValueAt(2,0) as Boolean)
+        assertFalse(model.sql().contains("ALTER email;"))
+        assertFalse(model.sql().contains("CREATE INDEX email_idx;"))
+    }
 }
