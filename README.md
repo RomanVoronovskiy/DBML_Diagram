@@ -4,7 +4,7 @@
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![IntelliJ Platform](https://img.shields.io/badge/IntelliJ%20Platform-2024.1--2026.2-purple.svg)](https://plugins.jetbrains.com/)
 
-DBML Diagram is an open-source IntelliJ Platform plugin that shows a realtime SVG entity-relationship diagram next to a `.dbml` file. Version **3.0.0** introduced **PostgreSQL schema comparison and selected migration SQL**, with editor and diagram drift highlighting. Version **3.0.1** adds in-place comparison refresh, selection preservation and pre-save catalog revalidation. It supports Platform builds **241–262** (2024.1–2026.2), SQL → DBML import, movable Notes, the free SVG canvas, colored TableGroup frames, CHECK constraints, composite foreign keys, and optional dbdiagram.io synchronization. Local editing, preview, validation, and exports remain offline. It supports IntelliJ IDEA and DataGrip-compatible Platform IDEs.
+DBML Diagram is an open-source IntelliJ Platform plugin that shows a realtime SVG entity-relationship diagram next to a `.dbml` file. Version **3.0.0** introduced **PostgreSQL schema comparison and selected migration SQL**, with editor and diagram drift highlighting. Version **3.0.3** adds in-place comparison refresh, selection preservation and pre-save catalog revalidation. It supports Platform builds **241–262** (2024.1–2026.2), SQL → DBML import, movable Notes, the free SVG canvas, colored TableGroup frames, CHECK constraints, composite foreign keys, and optional dbdiagram.io synchronization. Local editing, preview, validation, and exports remain offline. It supports IntelliJ IDEA and DataGrip-compatible Platform IDEs.
 
 ## Features
 

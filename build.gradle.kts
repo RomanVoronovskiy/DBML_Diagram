@@ -5,5 +5,5 @@ plugins {
 
 allprojects {
     group = "io.github.dbmldiagram"
-    version = "3.0.1"
+    version = "3.0.3"
 }

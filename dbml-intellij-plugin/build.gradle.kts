@@ -78,7 +78,7 @@ intellijPlatform {
 tasks {
     patchPluginXml {
         changeNotes = """
-            <h3>3.0.1 — PostgreSQL comparison freshness</h3>
+            <h3>3.0.3 — PostgreSQL comparison freshness</h3>
             <ul>
               <li>Refresh the catalog snapshot in the differences window without losing unchanged selections.</li>
               <li>Recheck PostgreSQL before saving migration SQL; require review if metadata changed and block stale exports on failed or canceled checks.</li>

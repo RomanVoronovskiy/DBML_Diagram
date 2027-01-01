@@ -4,7 +4,7 @@ All notable changes to DBML Diagram are documented in this file. The project fol
 
 ## [Unreleased]
 
-## [3.0.1] - 2027-01-01
+## [3.0.3] - 2027-01-01
 
 ### PostgreSQL comparison freshness
 
